@@ -1,0 +1,32 @@
+NVDA 桌面電子貓專業錄音室真實音效包（Public Domain / CC0 授權紀錄）
+====================================================================
+
+本資料夾內共收錄 65 支真實貓咪錄音與專業擬音（完整覆蓋全 54 種事件＋ 11 支多變體輪播），
+全部取材自標示為「Public Domain（公有領域）」或「CC0 1.0 放棄著作權」之開放專業音效庫：
+
+一、錄音室母帶處理規格（v1.1.1 全面重製與品質把關）
+- 統一格式：22050 Hz、16-bit 單聲道 PCM WAV（與音效引擎零重採樣直通）。
+- 聲學修復：38 Hz 高通濾波消除直流偏移（DC offset）與低頻悶震、軟限幅壓制單點突波。
+- 響度分級平衡：柔和環境音 -23.5 dB、日常擬音 -21.0 dB、貓叫與大呼嚕 -19.0 dB、警戒事件 -18.2 dB，
+  全數峰值嚴格壓於 0.44 以下（絕不爆音削波），並附帶平滑餘弦淡入淡出消除首尾爆音。
+
+二、CC0 / Public Domain 素材來源清單
+1. Ben Burnes CC0 Sample Packs（經由 github.com/lavenderdotpet/CC0-Public-Domain-Sounds 收錄，CC0）：
+   - Micro Pack - Cat Meows（真實貓咪叫聲與布嚕打招呼，19 支母帶精選）
+   - BB_Retail Therapy Sample Pack（Ceramic Bowl、Crinkle Plastic、Scratchy/Course Fabric、Muted Rolling、Beefy Thud）
+   - bb - Keyboard Sounds (Mar 2021)（真實機械鍵盤打字聲）
+   - Micro Pack - Organic Wooshes（逗貓棒揮舞氣流聲）
+   - Micro Pack - Paper Cutter（Dry Cut 脆裂咀嚼質感、Shuffle Plastic、Caress Paper）
+2. Kenney Impact Sounds & RPG Audio（kenney.nl，CC0 1.0）：
+   - footstep_carpet / footstep_wood / impactSoft_medium / impactSoft_heavy / impactWood_light / cloth1~3
+3. OpenGameArt CC0 SFX Suites（經由 CC0-Public-Domain-Sounds 收錄，CC0 1.0）：
+   - 75-cc0-breaking-falling-hit-sfx（玻璃杯碰擊與摔落破碎）
+   - 100-CC0-SFX / 100-cc0-sfx-2 / 30-cc0-sfx-loops / 40-cc0-water-splash-slime-sfx（鈴鐺、氣音嘆息、雨聲、流水、水泡）
+4. Internet Archive（archive.org，Public Domain / CC0）：
+   - GOLD_TAPE_12_Animals（G12-37-Cat Growl.wav 真實貓咪低吼聲）
+5. Wikimedia Commons（Public Domain / CC0 1.0，經去直流、除突波與母帶重製）：
+   - Purring_cat_bertie.ogg / Schnurren_einer_Hauskatze_(schnell).ogg（柔和胸腔呼嚕與大呼嚕）
+   - Cat_hissing_-_Zabuhailo.wav（貓咪哈氣）
+   - GettingOutImpatient.ogg（窗台看鳥喀喀鳴叫）
+   - 415061_gsb1039_clock-chime-tubebells-handbells-vibes.wav（番茄鐘鐘聲）
+   - Bathtub_water_splashes.ogg / Scrubbing_with_small_metal_bristled_brush.ogg / Baby_sneeze.ogg / Cardboard / Litter 擬音

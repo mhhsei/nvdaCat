@@ -1,0 +1,8 @@
+__pycache__/
+*.py[cod]
+nvdaCat_save.json
+nvdaCat_events.log
+nvdaCat_guest_*.json
+*.bak.json
+*.tmp
+*.nvda-addon
