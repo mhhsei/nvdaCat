@@ -101,6 +101,9 @@ _DICT_HANDLERS: Dict[str, Callable[["CatController"], Dict[str, object]]] = {
 	"read_wander_loot": lambda c: life_service.read_wander_loot_history(c),
 	"check_updates": lambda c: life_service.check_for_updates_now(c),
 	"toggle_auto_update": lambda c: life_service.toggle_auto_update(c),
+	"switch_cat": lambda c: c.switch_active_cat(),
+	"adopt_new_cat": lambda c: c.adopt_additional_cat(),
+	"care_all_cats": lambda c: c.care_all_cats(),
 }
 
 # 回傳純文字或單一設定值的簡單切換與朗讀對照表：(回傳鍵名, 執行函式)
@@ -181,7 +184,13 @@ def build_panel_summary(ctrl: "CatController") -> str:
 		coins = ctrl.economy.state.coins
 		zone_cnt = len([z for z in ROOM_ZONE_ORDER if ctrl.economy.is_zone_unlocked(z)])
 		comfort = ctrl.economy.calculate_comfort_score(ctrl.world.state.placed_decor.values())
-		return _("{name}目前在{spot}{extra}｜{room_status}｜心情 {mood}｜飽足 {satiety}｜貓砂 {litter}｜金幣 {coins}｜房間 {zones} 區｜舒適 {comfort}").format(
+		cat_prefix = (
+			_("第 {idx}/{total} 隻｜").format(idx=ctrl._active_cat_index + 1, total=ctrl.get_cat_count())
+			if ctrl.get_cat_count() >= 2
+			else ""
+		)
+		return _("{cat_prefix}{name}目前在{spot}{extra}｜{room_status}｜心情 {mood}｜飽足 {satiety}｜貓砂 {litter}｜金幣 {coins}｜房間 {zones} 區｜舒適 {comfort}").format(
+			cat_prefix=cat_prefix,
 			name=ctrl.profile.name,
 			spot=spot_label,
 			extra=extra,
@@ -253,12 +262,20 @@ def build_menu_actions(ctrl: "CatController", tab: str = "daily") -> List[Tuple[
 			("slow_blink", _("慢眨眼（信任暗號）")),
 			("play_delivery_box", _("玩網購空紙箱")),
 			("vet_carrier", _("找到貓帶去看獸醫") if ctrl.life.vet_carrier_out else _("拿外出籠看獸醫")),
-			("second_cat", _("陪第二隻貓（{s}）").format(s=ctrl.life.second_cat.name) if ctrl.life.second_cat.adopted else _("領養第二隻貓")),
 			("replay_album", _("重播聲音相簿（{n} 則）").format(n=len(ctrl.life.album.entries))),
 			("track_wandering", _("追蹤外出路徑")),
 			("play_with_loot", _("拿戰利品陪牠玩（{n} 件）").format(n=len(ctrl.life.loot_inventory))),
 			("read_wander_loot", _("聽街區圖鑑（{n} 種）").format(n=len(ctrl.life.loot_codex))),
 		]
+		if ctrl.get_cat_count() < ctrl.get_max_cat_slots():
+			daily_items.insert(0, ("adopt_new_cat", _("領養第 {n} 隻貓（有空房）").format(n=ctrl.get_cat_count() + 1)))
+		if ctrl.get_cat_count() >= 2:
+			daily_items.insert(0, ("care_all_cats", _("一起打理全部 {n} 隻貓").format(n=ctrl.get_cat_count())))
+			daily_items.insert(0, ("switch_cat", _("切換貓咪（{idx}/{total}：{name}）").format(
+				idx=ctrl._active_cat_index + 1,
+				total=ctrl.get_cat_count(),
+				name=ctrl.profile.name,
+			)))
 		if ctrl.life.seat_stolen:
 			daily_items.insert(0, ("ask_off_chair", _("請牠讓座（椅子被佔）")))
 		if ctrl.life.vet_carrier_out:
@@ -325,6 +342,7 @@ def build_menu_actions(ctrl: "CatController", tab: str = "daily") -> List[Tuple[
 			("toggle_meeting_cam", _("開會偷露臉：{s}").format(s=_("開") if ctrl.life.meeting_camera_mischief else _("關"))),
 			("toggle_sedentary", _("久坐提醒：{s}").format(s=_("開") if ctrl.life.sedentary_reminder_enabled else _("關"))),
 			("export_guest", _("匯出作客檔")),
+			("adopt_new_cat", _("領養新貓（{cur}/{max}區）").format(cur=ctrl.get_cat_count(), max=ctrl.get_max_cat_slots())),
 			("check_updates", _("檢查更新")),
 			("toggle_auto_update", _("自動抓更新：{s}").format(s=_("開") if ctrl.life.auto_update_enabled else _("關"))),
 			("rename_cat", _("幫貓改名")),

@@ -38,6 +38,7 @@ SCRCAT_NVDA_CAT = _("NVDA 電子貓")
 
 if _NVDA_AVAILABLE:
 	from .audio_engine import _com_init_mta, _com_uninit
+	from .cat_overlay import CatOverlayManager
 	from .context_watcher import is_noisy_system_notification
 	from .interactions import CatController
 	from .system_sensors import SystemSensorReader
@@ -72,6 +73,13 @@ if _NVDA_AVAILABLE:
 				lambda lat, lon, _city: self._controller.wander_map.refresh_places_async(lat, lon)
 			)
 			self._controller.live_weather.trigger_background_refresh()
+			self._overlay = CatOverlayManager()
+			self._controller.set_visual_callbacks(
+				on_visual=self._overlay.update_visual,
+				on_config=self._overlay.configure,
+			)
+			prefs = self._controller.profile.preferences
+			self._overlay.configure(prefs.overlay_size, prefs.overlay_theme, prefs.overlay_caption)
 			self._controller.updater.allow_network = True
 			self._controller.updater.on_update_ready = lambda info: wx.CallAfter(self._prompt_install_update, info)
 			self._controller.updater.on_check_status = lambda msg: self._speak_from_any_thread(msg, False)
@@ -541,5 +549,9 @@ if _NVDA_AVAILABLE:
 				pass
 			if self._scheduler_thread.is_alive():
 				self._scheduler_thread.join(timeout=1.0)
+			try:
+				self._overlay.close()
+			except Exception:
+				pass
 			self._controller.shutdown()
 			super().terminate()

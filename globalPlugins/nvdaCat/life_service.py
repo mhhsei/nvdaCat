@@ -473,20 +473,8 @@ def trigger_festival_check(ctrl: "CatController") -> Dict[str, object]:
 
 
 def can_adopt_second_cat(ctrl: "CatController") -> tuple[bool, str]:
-	"""檢查是否已達到領養第二隻貓的溫馨條件：過了新家適應期，且親密度滿 60 或房間已擴建達 2 區。"""
-	if ctrl.life.new_home.active and not ctrl.life.new_home.graduated:
-		return False, _("{name}還在適應新家（信任 {pct}%），等牠完全安心了再帶新室友回家吧！").format(
-			name=ctrl.profile.name,
-			pct=ctrl.life.new_home.trust_score,
-		)
-	aff = ctrl.personality.state.affinity
-	zones = len(ctrl.economy.state.unlocked_zones)
-	if aff < 60 and zones < 2:
-		return False, _("先跟{name}多培養感情（目前親密度 {aff}/60），或把房間擴建到 2 區以上，就能領養第二隻貓囉！").format(
-			name=ctrl.profile.name,
-			aff=aff,
-		)
-	return True, ""
+	"""檢查是否已達到多領養一隻貓的條件：嚴格要求每擴增 1 個房間區域才能多養 1 隻。"""
+	return ctrl.can_adopt_additional_cat()
 
 
 def adopt_or_play_second_cat(
@@ -494,30 +482,24 @@ def adopt_or_play_second_cat(
 	custom_name: str = "",
 	bypass_gate: bool = False,
 ) -> Dict[str, object]:
-	"""領養第二隻室友貓（具溫馨門檻），或讓兩隻貓在 3D 左右雙聲源互動並累積雙貓感情值。"""
+	"""依房間區域上限領養完整的新貓咪，或讓已同居的多隻真實貓咪進行 3D 雙聲源互動。"""
 	with ctrl._lock:
-		if not ctrl.life.second_cat.adopted:
-			if not bypass_gate:
-				ok, reason = can_adopt_second_cat(ctrl)
-				if not ok:
-					ctrl._speak(reason, force=True)
-					return {"adopted_now": False, "blocked_by_gate": True, "narration": reason}
-			chosen = custom_name.strip() or _("麻糬")
-			ctrl.life.second_cat.adopt(chosen, ctrl.personality.date_provider())
-			ctrl.audio.play("meow_curious", position=(-0.6, 0.5), voice_pitch=_effective_pitch(ctrl))
-			ctrl.audio.play("duo_meow_duet", position=(0.7, 0.9), voice_pitch=_effective_pitch(ctrl) * 1.12)
-			msg = _("歡迎第二隻室友貓「{name}」入住！兩隻貓現在各自待在房間兩端，之後會慢慢從互相觀察變好朋友。").format(
-				name=ctrl.life.second_cat.name,
-			)
-			record_album_moment(ctrl, "second_cat_joined", _("第二隻貓入住"), "duo_meow_duet", msg, spot=WINDOW_SILL_SPOT)
-			ctrl._speak(msg, force=True)
-			ctrl.mark_dirty()
-			return {"adopted_now": True, "second_name": ctrl.life.second_cat.name, "narration": msg}
+		if ctrl.get_cat_count() < 2:
+			return ctrl.adopt_additional_cat(custom_name)
+		# 若有傳入名字且還有空房，代表想領養下一隻新貓
+		if custom_name.strip() and ctrl.get_cat_count() < ctrl.get_max_cat_slots():
+			return ctrl.adopt_additional_cat(custom_name)
+		other_slots = [s for idx, s in enumerate(ctrl._cat_roster) if idx != ctrl._active_cat_index]
+		other = ctrl.rng.choice(other_slots)
+		other_name = other["profile"].name
+		other_pitch = float(other["profile"].effective_voice_pitch)
+		ctrl.life.second_cat.adopted = True
+		ctrl.life.second_cat.name = other_name
 		ev = ctrl.life.second_cat.interact_with_main(ctrl.profile.name, ctrl.rng)
 		main_pos = (ctrl.personality.state.room_x, ctrl.personality.state.room_y)
 		second_pos = _spot_pos(str(ev["spot"]))
 		ctrl.audio.play("purr_soft" if ev["event"] == "duo_groom" else "meow_curious", position=main_pos, voice_pitch=_effective_pitch(ctrl))
-		ctrl.audio.play(str(ev["cue"]), position=second_pos, voice_pitch=_effective_pitch(ctrl) * 1.12)
+		ctrl.audio.play(str(ev["cue"]), position=second_pos, voice_pitch=other_pitch)
 		ctrl._speak(str(ev["narration"]), force=True)
 		ctrl.mark_dirty()
 		return ev
@@ -1099,8 +1081,8 @@ def tick_life_features(ctrl: "CatController", now_ts: float) -> Optional[Dict[st
 			ctrl.mark_dirty()
 			return {"event": "seat_stolen", "narration": msg}
 
-	# 11. 第二隻貓背景 3D 雙聲源同居互動（每 2～5 小時自然升溫雙貓感情值）
-	if ctrl.life.second_cat.adopted and now_ts >= sched["second_cat_duo"]:
+	# 11. 多隻真實貓咪背景 3D 雙聲源同居互動（僅在家裡實際 >= 2 隻貓時觸發）
+	if ctrl.get_cat_count() >= 2 and now_ts >= sched["second_cat_duo"]:
 		_schedule_next(ctrl, "second_cat_duo", now_ts)
 		if ctrl._is_cat_audible("normal"):
 			return adopt_or_play_second_cat(ctrl)

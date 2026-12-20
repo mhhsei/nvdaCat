@@ -182,16 +182,17 @@ class TestLifeFeatures(unittest.TestCase):
 	def test_second_cat_neighbor_and_guest_export_import(self) -> None:
 		with tempfile.TemporaryDirectory() as tmp:
 			ctrl, _, _ = self._make_controller(tmp)
-			# 剛領養未達門檻時不可立刻領養第二隻貓
-			ctrl.personality.state.affinity = 20
+			# 只有 1 個房間區域時，即使親密度滿 100 也絕對不可領養第 2 隻貓
+			ctrl.personality.state.affinity = 100
 			ctrl.life.new_home.active = False
 			blocked = life_service.adopt_or_play_second_cat(ctrl, "布丁")
 			self.assertFalse(blocked["adopted_now"])
 			self.assertTrue(blocked.get("blocked_by_gate"))
-			# 親密度滿 60 後正式開放領養，並累積雙貓感情值
-			ctrl.personality.state.affinity = 65
+			# 擴增第 2 個房間區域（sunny_window）後，才能領養第 2 隻完整貓咪
+			ctrl.economy.state.unlocked_zones.append("sunny_window")
 			adopted = life_service.adopt_or_play_second_cat(ctrl, "布丁")
 			self.assertTrue(adopted["adopted_now"])
+			self.assertEqual(ctrl.get_cat_count(), 2)
 			prev_bond = ctrl.life.second_cat.bond
 			play_res = life_service.adopt_or_play_second_cat(ctrl)
 			self.assertGreater(ctrl.life.second_cat.bond, prev_bond)
@@ -260,6 +261,7 @@ class TestLifeFeatures(unittest.TestCase):
 		with tempfile.TemporaryDirectory() as tmp:
 			ctrl, _, _ = self._make_controller(tmp)
 			ctrl.adopt_cat("圓圓")
+			ctrl.economy.state.unlocked_zones.append("sunny_window")
 			ctrl.life.second_cat.adopt("湯圓", "2026-12-20")
 			ctrl.life.alarm.set_time(6, 45, True)
 			ctrl.save_state(fsync=False)
@@ -580,6 +582,87 @@ class TestLifeFeatures(unittest.TestCase):
 
 			ctrl2, _, _ = self._make_controller(tmp)
 			self.assertFalse(ctrl2.life.auto_update_enabled)
+
+	def test_multi_cat_zone_gating_full_features_and_log_tagging(self) -> None:
+		with tempfile.TemporaryDirectory() as tmp:
+			ctrl, _, _ = self._make_controller(tmp)
+			ctrl.adopt_cat("大橘")
+			ctrl.life.new_home.active = False
+			ctrl.life.new_home.graduated = True
+			self.assertEqual(ctrl.get_max_cat_slots(), 1)
+			self.assertEqual(ctrl.get_cat_count(), 1)
+
+			# 1 區舊存檔若殘留空殼 second_cat，讀檔必須清除，不可出現複數貓咪
+			ctrl.life.second_cat.adopted = True
+			ctrl.life.second_cat.name = "幻影貓"
+			ctrl.save_state(fsync=False)
+			ctrl_clean, _, _ = self._make_controller(tmp)
+			self.assertFalse(ctrl_clean.life.second_cat.adopted)
+			self.assertEqual(ctrl_clean.life.second_cat.name, "")
+			self.assertEqual(ctrl_clean.get_cat_count(), 1)
+
+			# 1 區時領養第 2 隻必須被嚴格擋下；日常選單也不會出現複數貓咪切換
+			self.assertTrue(ctrl_clean.adopt_additional_cat("布丁").get("blocked_by_gate"))
+			daily_1 = {aid for aid, _ in menu_builder.build_menu_actions(ctrl_clean, "daily")}
+			self.assertNotIn("switch_cat", daily_1)
+			self.assertNotIn("care_all_cats", daily_1)
+
+			# 擴增到 2 區（sunny_window）後領養第 2 隻完整貓咪「布丁」
+			ctrl_clean.economy.state.unlocked_zones.append("sunny_window")
+			self.assertEqual(ctrl_clean.get_max_cat_slots(), 2)
+			r2 = ctrl_clean.adopt_additional_cat("布丁")
+			self.assertTrue(r2["adopted_now"])
+			self.assertEqual(ctrl_clean.get_cat_count(), 2)
+			self.assertEqual(ctrl_clean.profile.name, "布丁")
+
+			# 單獨對「布丁」使用完整功能（獨立狀態、改名不影響大橘）
+			ctrl_clean.personality.state.satiety = 25
+			ctrl_clean.life.hairball.carpet_hairball = True
+			ctrl_clean.feed_meal()
+			self.assertGreater(ctrl_clean.personality.state.satiety, 60)
+
+			# 切換回「大橘」，確認兩隻狀態完全獨立
+			sw = ctrl_clean.switch_active_cat(0)
+			self.assertTrue(sw["switched"])
+			self.assertEqual(ctrl_clean.profile.name, "大橘")
+			ctrl_clean.personality.state.satiety = 30
+			ctrl_clean.personality.state.litter_cleanliness = 20
+
+			# 選單同時提供「切換貓咪（分開處理）」與「一起打理全部 2 隻貓」
+			daily_2 = {aid for aid, _ in menu_builder.build_menu_actions(ctrl_clean, "daily")}
+			self.assertIn("switch_cat", daily_2)
+			self.assertIn("care_all_cats", daily_2)
+
+			# 驗證「一起打理全部貓咪」一次照顧兩隻
+			all_res = ctrl_clean.care_all_cats()
+			self.assertEqual(set(all_res["cared_names"]), {"大橘", "布丁"})  # type: ignore[arg-type]
+			self.assertEqual(ctrl_clean.personality.state.satiety, 100)
+			self.assertEqual(ctrl_clean.personality.state.litter_cleanliness, 100)
+			ctrl_clean.switch_active_cat(1)
+			self.assertFalse(ctrl_clean.life.hairball.carpet_hairball)
+
+			# 2 區時領養第 3 隻會被擋下；擴增到 3 區後才成功
+			self.assertTrue(ctrl_clean.adopt_additional_cat("可可").get("blocked_by_gate"))
+			ctrl_clean.life.new_home.active = False
+			ctrl_clean.life.new_home.graduated = True
+			ctrl_clean.economy.state.unlocked_zones.append("cozy_living")
+			r3 = ctrl_clean.adopt_additional_cat("可可")
+			self.assertTrue(r3["adopted_now"])
+			self.assertEqual(ctrl_clean.get_cat_count(), 3)
+
+			# 驗證存檔重讀完整保留 3 隻獨立貓咪
+			ctrl_clean.save_state(fsync=False)
+			ctrl_reload, _, _ = self._make_controller(tmp)
+			self.assertEqual(ctrl_reload.get_cat_count(), 3)
+			self.assertEqual({s["profile"].name for s in ctrl_reload._cat_roster}, {"大橘", "布丁", "可可"})
+
+			# 驗證事件紀錄檔清楚標記每隻貓的名字
+			ctrl_clean.event_logger.flush()
+			with open(ctrl_clean.event_logger.log_path, "r", encoding="utf-8") as fh:
+				log_text = fh.read()
+			self.assertIn("cat=大橘", log_text)
+			self.assertIn("cat=布丁", log_text)
+			self.assertIn("cat=可可", log_text)
 
 
 if __name__ == "__main__":

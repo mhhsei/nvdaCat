@@ -9,6 +9,7 @@
 
 from __future__ import annotations
 
+import copy
 import os
 import queue
 import random
@@ -73,6 +74,12 @@ from . import shop_service
 from .storage import CURRENT_SCHEMA_VERSION, CatStorage, migrate_payload
 from .system_sensors import SystemSensorReader
 from .update_service import AddonUpdateService, get_installed_addon_version
+from .visual_catalog import (
+	OVERLAY_SIZES,
+	OVERLAY_THEMES,
+	resolve_visual_for_cue,
+	resolve_visual_for_event,
+)
 from .wand_game import WandGameSession
 from .wander_service import RealMapWanderService
 from .weather_service import LiveWeatherService, describe_room_by_placed_decor
@@ -136,12 +143,17 @@ class CatController:
 		self._migrated_on_load: bool = False
 		self.profile, initial_state, initial_world, initial_brain, initial_economy = self._load_or_init()
 		self.life: LifeFeaturesState = LifeFeaturesState.from_dict(self._extra_top_fields.pop("life", None))
+		raw_cats_list = self._extra_top_fields.pop("cats", None)
+		raw_active_idx = self._extra_top_fields.pop("active_cat_index", 0)
 		# 即時當地天氣服務：純背景執行緒抓取＋30 分鐘快取，預設不阻塞主執行緒；單元測試可關閉網路
 		self.live_weather = LiveWeatherService(clock=self.clock, rng=self.rng, allow_network=False)
 		# 真實地圖周邊店家服務：外出遊蕩時帶回不同店家戰利品；單元測試預設關閉網路
 		self.wander_map = RealMapWanderService(clock=self.clock, rng=self.rng, allow_network=False)
 		# GitHub Release 背景自動更新服務；單元測試預設關閉網路
 		self.updater = AddonUpdateService(current_version=get_installed_addon_version(), allow_network=False)
+		# 弱視友善桌面小貓浮動視窗回呼（預設未掛載，零效能開銷）
+		self._visual_callback: Optional[Callable[..., None]] = None
+		self._visual_config_callback: Optional[Callable[[str, str, bool], None]] = None
 		self._startup_away_seconds: float = 0.0
 		if initial_state is not None and initial_state.last_interaction_ts > 0:
 			self._startup_away_seconds = max(0.0, self.clock() - initial_state.last_interaction_ts)
@@ -159,6 +171,10 @@ class CatController:
 		)
 		self.world = WorldEngine(state=initial_world, rng=self.rng, clock=self.clock)
 		self.brain = CatBrain(state_dict=initial_brain, rng=self.rng, clock=self.clock, profile=self.profile)
+		# 真多貓家庭名冊：每擴增一個房間區域才能多養一隻，且每隻貓皆擁有完整獨立的大腦、性格、生活與相簿
+		self._cat_roster: List[Dict[str, Any]] = []
+		self._active_cat_index: int = 0
+		self._init_cat_roster(raw_cats_list, raw_active_idx, hour_provider, date_provider)
 		self.world.update_environment(
 			self.personality.hour_provider(),
 			self.personality.get_effective_weather(self.profile.preferences.weather_mode),
@@ -259,8 +275,10 @@ class CatController:
 				pass
 
 	def _log_event(self, category: str, event: str, summary: str = "", /, **fields: object) -> None:
-		"""將任何貓咪與系統事件安全寫入專屬紀錄檔，失敗時不影響主流程。"""
+		"""將任何貓咪與系統事件安全寫入專屬紀錄檔，自動附上目前貓咪名字方便多貓追蹤。"""
 		try:
+			if "cat" not in fields and getattr(self, "profile", None) is not None:
+				fields["cat"] = self.profile.name
 			self.event_logger.log(category, event, summary, **fields)
 		except Exception:
 			pass
@@ -458,6 +476,51 @@ class CatController:
 		self.world.move_cat_to_room(target_room, now, stay_sec=360.0)
 		return True
 
+	def set_visual_callbacks(
+		self,
+		on_visual: Optional[Callable[..., None]] = None,
+		on_config: Optional[Callable[[str, str, bool], None]] = None,
+	) -> None:
+		"""註冊弱視友善浮動小貓的畫面更新與設定變更回呼。"""
+		self._visual_callback = on_visual
+		self._visual_config_callback = on_config
+
+	def notify_visual(
+		self,
+		cue: str = "",
+		event: str = "",
+		room_x: Optional[float] = None,
+	) -> None:
+		"""將音效或事件非阻塞地對應到高對比插畫並通知浮動視窗（未啟用時零成本）。"""
+		cb = self._visual_callback
+		if cb is None:
+			return
+		try:
+			now = self.clock()
+			is_away = self.life.is_wandering_out(now)
+			if is_away:
+				spec = resolve_visual_for_event("away_wandering", is_away=True)
+			elif event:
+				spec = resolve_visual_for_event(event, is_away=False)
+				if spec.sprite_id == "idle_sit" and cue:
+					spec = resolve_visual_for_cue(cue, is_away=False)
+			elif cue:
+				spec = resolve_visual_for_cue(cue, is_away=False)
+			else:
+				spec = resolve_visual_for_event("", is_away=False)
+			pos_x = self.personality.state.room_x if room_x is None else float(room_x)
+			cb(
+				spec.sprite_id,
+				spec.label,
+				room_x=pos_x,
+				hold_sec=spec.hold_sec,
+				is_away=is_away,
+				is_sleeping=(self.personality.get_activity_mode(now) == "sleeping"),
+				seat_stolen=self.life.seat_stolen,
+			)
+		except Exception:
+			pass
+
 	def _play_outcome_audio(
 		self,
 		result: Dict[str, object],
@@ -475,6 +538,8 @@ class CatController:
 		)
 		cue = result.get("cue")
 		if isinstance(cue, str):
+			px = float(pos[0]) if isinstance(pos, (tuple, list)) and len(pos) >= 1 else None
+			self.notify_visual(cue=cue, event=str(result.get("outcome") or result.get("event") or ""), room_x=px)
 			if start_pos is not None and start_pos != pos:
 				self.audio.play_moving(
 					cue,
@@ -559,6 +624,13 @@ class CatController:
 			)
 			self.needs_adoption = False
 			self.personality.record_milestone("adopted")
+			self._cat_roster = [{
+				"profile": self.profile,
+				"personality": self.personality,
+				"brain": self.brain,
+				"life": self.life,
+			}]
+			self._active_cat_index = 0
 			self.save_state()
 
 			self.audio.play("meow_happy", position=(0.0, 0.5), voice_pitch=self.profile.effective_voice_pitch, urgent=True)
@@ -1585,6 +1657,7 @@ class CatController:
 					spot=res.get("target_spot", self.personality.state.current_spot),
 					audible=res.get("audible", self._is_cat_audible("normal")),
 				)
+				self.notify_visual(cue=str(res.get("cue") or ""), event=ev_name)
 		return res
 
 	def _tick_background_inner(self, now_ts: Optional[float] = None) -> Optional[Dict[str, object]]:
@@ -1732,6 +1805,15 @@ class CatController:
 				litter_decay_factor=self.economy.get_facility_decay_factor("litter"),
 				comfort_bonus=comfort_score,
 			)
+			# 非目前互動中的室友貓咪也同步自然生活代謝
+			for idx, slot in enumerate(self._cat_roster):
+				if idx != self._active_cat_index:
+					slot["personality"].update_time_decay(
+						now,
+						hunger_decay_factor=self.economy.get_facility_decay_factor("bowl"),
+						litter_decay_factor=self.economy.get_facility_decay_factor("litter"),
+						comfort_bonus=comfort_score,
+					)
 			if decay_event == "started_hiding":
 				self.save_state()
 				msg = _("{name}覺得太久沒被理會，自己躲進房間角落了。").format(name=self.profile.name)
@@ -3234,6 +3316,9 @@ class CatController:
 		meeting_auto_mute: Optional[bool] = None,
 		output_device: Optional[str] = None,
 		passive_vocal_cooldown_sec: Optional[float] = None,
+		overlay_size: Optional[str] = None,
+		overlay_theme: Optional[str] = None,
+		overlay_caption: Optional[bool] = None,
 	) -> None:
 		"""從 NVDA 設定面板套用所有個人化調整並立刻生效，完全免重開。"""
 		with self._lock:
@@ -3258,6 +3343,12 @@ class CatController:
 				prefs.output_device = str(output_device).strip()
 			if passive_vocal_cooldown_sec is not None:
 				prefs.passive_vocal_cooldown_sec = max(0.0, min(300.0, float(passive_vocal_cooldown_sec)))
+			if overlay_size in OVERLAY_SIZES:
+				prefs.overlay_size = overlay_size
+			if overlay_theme in OVERLAY_THEMES:
+				prefs.overlay_theme = overlay_theme
+			if overlay_caption is not None:
+				prefs.overlay_caption = bool(overlay_caption)
 			prefs.narration_enabled = bool(narration_enabled)
 			prefs.keyboard_mischief_enabled = bool(keyboard_mischief_enabled)
 			prefs.midnight_zoomies_enabled = bool(midnight_zoomies_enabled)
@@ -3271,6 +3362,19 @@ class CatController:
 			self.audio.set_passive_vocal_cooldown(prefs.passive_vocal_cooldown_sec)
 			if self._is_meeting_muted():
 				self.audio.stop_all()
+			if self._visual_config_callback is not None:
+				try:
+					self._visual_config_callback(
+						prefs.overlay_size,
+						prefs.overlay_theme,
+						prefs.overlay_caption,
+					)
+				except Exception:
+					pass
+			# 同步全域偏好設定（音量、避讓、視覺、旁白）到家裡每一隻貓
+			for slot in self._cat_roster:
+				if slot["profile"] is not self.profile:
+					slot["profile"].preferences = copy.deepcopy(prefs)
 			self.save_state()
 			self._log_event(
 				"INTERACT",
@@ -3344,10 +3448,308 @@ class CatController:
 		self._speak(msg, force=True)
 		return {"opened": opened, "path": path, "narration": msg}
 
+	def _init_cat_roster(
+		self,
+		raw_cats_list: Any,
+		raw_active_idx: Any,
+		hour_provider: Optional[Callable[[], int]],
+		date_provider: Optional[Callable[[], str]],
+	) -> None:
+		"""初始化多貓家庭名冊，嚴格執行「1 個房間區域最多 1 隻貓」上限並清理舊空殼雙貓狀態。"""
+		max_cats = self.get_max_cat_slots()
+		shared_prefs = copy.deepcopy(self.profile.preferences)
+		slot_0: Dict[str, Any] = {
+			"profile": self.profile,
+			"personality": self.personality,
+			"brain": self.brain,
+			"life": self.life,
+		}
+		roster: List[Dict[str, Any]] = []
+		if isinstance(raw_cats_list, list) and len(raw_cats_list) >= 2:
+			for entry in raw_cats_list[:max_cats]:
+				if not isinstance(entry, dict) or not isinstance(entry.get("profile"), dict):
+					continue
+				prof = CatProfile.from_dict(entry["profile"])
+				prof.preferences = copy.deepcopy(shared_prefs)
+				st_raw = entry.get("state")
+				st = PersonalityState.from_dict(st_raw, prof) if isinstance(st_raw, dict) else None
+				pers = PersonalityEngine(
+					profile=prof,
+					state=st,
+					rng=self.rng,
+					clock=self.clock,
+					hour_provider=hour_provider,
+					date_provider=date_provider,
+				)
+				br_raw = entry.get("brain")
+				br = CatBrain(state_dict=br_raw if isinstance(br_raw, dict) else None, rng=self.rng, clock=self.clock, profile=prof)
+				lf = LifeFeaturesState.from_dict(entry.get("life") if isinstance(entry.get("life"), dict) else None)
+				roster.append({"profile": prof, "personality": pers, "brain": br, "life": lf})
+		if not roster:
+			roster = [slot_0]
+
+		# 只有 1 個房間區域時，絕對禁止存在複數貓咪（連舊存檔空殼 second_cat 也一併清除）
+		if max_cats < 2:
+			for slot in roster:
+				slot["life"].second_cat.adopted = False
+				slot["life"].second_cat.name = ""
+
+		self._cat_roster = roster
+		try:
+			idx = int(raw_active_idx)
+		except (TypeError, ValueError):
+			idx = 0
+		self._active_cat_index = max(0, min(len(self._cat_roster) - 1, idx))
+		self._bind_active_cat()
+
+	def _bind_active_cat(self) -> None:
+		"""將總控制器的 profile／personality／brain／life 指向目前選中的貓咪。"""
+		slot = self._cat_roster[self._active_cat_index]
+		self.profile = slot["profile"]
+		self.personality = slot["personality"]
+		self.brain = slot["brain"]
+		self.life = slot["life"]
+
+	def get_max_cat_slots(self) -> int:
+		"""回傳目前房間區域數量允許的貓咪上限（每擴增 1 個區域才能多養 1 隻貓）。"""
+		return max(1, len([z for z in ROOM_ZONE_ORDER if self.economy.is_zone_unlocked(z)]))
+
+	def get_cat_count(self) -> int:
+		"""回傳目前家裡實際領養的貓咪總數。"""
+		return len(self._cat_roster)
+
+	def can_adopt_additional_cat(self) -> Tuple[bool, str]:
+		"""嚴格檢查是否可多領養一隻新貓：必須先擴增房間區域，且目前貓咪已完成新家適應。"""
+		max_cats = self.get_max_cat_slots()
+		cur_count = len(self._cat_roster)
+		if cur_count >= max_cats:
+			return False, _("目前房間只有 {zones} 區，最多只能養 {zones} 隻貓。先去商店擴增下一個房間區域，才能多領養一隻新貓咪！").format(
+				zones=max_cats,
+			)
+		if self.life.new_home.active and not self.life.new_home.graduated:
+			return False, _("{name}還在適應新家（信任 {pct}%），等牠完全安心了再帶新室友回家吧！").format(
+				name=self.profile.name,
+				pct=self.life.new_home.trust_score,
+			)
+		return True, ""
+
+	def adopt_additional_cat(self, name: str = "") -> Dict[str, object]:
+		"""擴增區域後領養第 2、3、... 隻完整貓咪，擁有與第一隻完全相同的所有功能。"""
+		with self._lock:
+			max_cats = self.get_max_cat_slots()
+			ok, reason = self.can_adopt_additional_cat()
+			if not ok:
+				self._speak(reason, force=True)
+				return {
+					"adopted_now": False,
+					"blocked_by_gate": True,
+					"max_cats": max_cats,
+					"cat_count": len(self._cat_roster),
+					"narration": reason,
+				}
+			now = self.clock()
+			existing_names = {s["profile"].name for s in self._cat_roster}
+			fallback_pool = [_("麻糬"), _("布丁"), _("可可"), _("奶茶"), _("芝麻"), _("湯圓")]
+			chosen = (name or "").strip()
+			if not chosen:
+				chosen = next((n for n in fallback_pool if n not in existing_names), _("小夥伴"))
+			new_profile = draw_random_cat(chosen, rng=self.rng, adopted_timestamp=now)
+			new_profile.preferences = copy.deepcopy(self.profile.preferences)
+			new_personality = PersonalityEngine(
+				profile=new_profile,
+				state=None,
+				rng=self.rng,
+				clock=self.clock,
+				hour_provider=self.personality.hour_provider,
+				date_provider=self.personality.date_provider,
+			)
+			new_brain = CatBrain(rng=self.rng, clock=self.clock, profile=new_profile)
+			new_life = LifeFeaturesState()
+			arrival_note = new_life.new_home.start_if_new(
+				tsundere=new_profile.initial_tsundere / 100.0,
+				playful=new_profile.initial_playful / 100.0,
+				clingy=new_profile.initial_clingy / 100.0,
+			)
+			# 同步更新彼此的室友貓咪名稱，讓 3D 雙聲源互動自然呼應
+			for slot in self._cat_roster:
+				slot["life"].second_cat.adopted = True
+				slot["life"].second_cat.name = new_profile.name
+			new_life.second_cat.adopted = True
+			new_life.second_cat.name = self._cat_roster[0]["profile"].name
+
+			new_slot: Dict[str, Any] = {
+				"profile": new_profile,
+				"personality": new_personality,
+				"brain": new_brain,
+				"life": new_life,
+			}
+			self._cat_roster.append(new_slot)
+			self._active_cat_index = len(self._cat_roster) - 1
+			self._bind_active_cat()
+			self.personality.record_milestone("adopted")
+			life_service.record_album_moment(
+				self,
+				f"adopted_cat_{len(self._cat_roster)}",
+				_("第 {n} 隻貓入住").format(n=len(self._cat_roster)),
+				"duo_meow_duet",
+				arrival_note,
+				spot="window_sill",
+			)
+			self.save_state()
+			self.audio.play("meow_happy", position=(0.6, 0.7), voice_pitch=new_profile.effective_voice_pitch, urgent=True)
+			msg = _("歡迎第 {idx} 隻貓咪「{name}」（{breed}、{voice}）入住！牠跟第一隻一樣能使用所有完整功能，你可以切換個別照顧，也能一鍵一起打理！{arrival}").format(
+				idx=len(self._cat_roster),
+				name=new_profile.name,
+				breed=new_profile.breed.display_name,
+				voice=new_profile.voice.display_name,
+				arrival=arrival_note,
+			)
+			self._speak(msg, force=True)
+			self._log_event(
+				"INTERACT",
+				"adopt_additional_cat",
+				f"領養第 {len(self._cat_roster)} 隻貓咪：{new_profile.name}",
+				cat=new_profile.name,
+				cat_index=self._active_cat_index + 1,
+				cat_count=len(self._cat_roster),
+				max_cats=max_cats,
+			)
+			return {
+				"adopted_now": True,
+				"cat_index": self._active_cat_index,
+				"cat_count": len(self._cat_roster),
+				"max_cats": max_cats,
+				"second_name": new_profile.name,
+				"name": new_profile.name,
+				"narration": msg,
+			}
+
+	def switch_active_cat(self, target_index: Optional[int] = None) -> Dict[str, object]:
+		"""切換目前互動的貓咪，讓每一隻貓都能單獨使用全部功能。"""
+		with self._lock:
+			total = len(self._cat_roster)
+			if total < 2:
+				msg = _("目前家裡只有 {name} 一隻貓，先去商店擴增房間區域就能多領養新夥伴喔！").format(
+					name=self.profile.name,
+				)
+				self._speak(msg, force=True)
+				return {"switched": False, "cat_count": total, "narration": msg}
+			shared_prefs = copy.deepcopy(self.profile.preferences)
+			if target_index is None:
+				next_idx = (self._active_cat_index + 1) % total
+			else:
+				next_idx = max(0, min(total - 1, int(target_index)))
+			self._active_cat_index = next_idx
+			self._bind_active_cat()
+			self.profile.preferences = shared_prefs
+			self.audio.play(
+				"trill_greet",
+				position=(self.personality.state.room_x, self.personality.state.room_y),
+				voice_pitch=self.profile.effective_voice_pitch,
+				urgent=True,
+			)
+			spot_label = self.personality.get_current_spot_label()
+			msg = _("已切換成第 {idx}/{total} 隻貓：{name}（{breed}，目前在{spot}，心情 {mood}）。").format(
+				idx=self._active_cat_index + 1,
+				total=total,
+				name=self.profile.name,
+				breed=self.profile.breed.display_name,
+				spot=spot_label,
+				mood=self.personality.state.mood,
+			)
+			self._speak(msg, force=True)
+			self._log_event(
+				"INTERACT",
+				"switch_active_cat",
+				f"切換至第 {self._active_cat_index + 1}/{total} 隻貓：{self.profile.name}",
+				cat=self.profile.name,
+				cat_index=self._active_cat_index + 1,
+				cat_count=total,
+			)
+			self.save_state()
+			return {
+				"switched": True,
+				"cat_index": self._active_cat_index,
+				"cat_count": total,
+				"name": self.profile.name,
+				"narration": msg,
+			}
+
+	def care_all_cats(self) -> Dict[str, object]:
+		"""一鍵一起打理全部貓咪（餵飯、梳毛防毛球、清貓砂與毛球、安撫讓座），也保留各自外出狀態。"""
+		with self._lock:
+			now = self.clock()
+			cared_names: List[str] = []
+			away_names: List[str] = []
+			for slot in self._cat_roster:
+				prof = slot["profile"]
+				pers = slot["personality"]
+				lf = slot["life"]
+				st = pers.state
+				# 房間內的貓砂、腳踏墊與毛球無論貓在不在都能先清理好
+				lf.litter.scoop(now)
+				lf.hairball.clean()
+				st.litter_cleanliness = 100
+				st.litter_frac = 0.0
+				if lf.is_wandering_out(now):
+					away_names.append(prof.name)
+					continue
+				if st.satiety <= 85:
+					st.satiety = 100
+				st.groom_level = 100
+				st.groom_frac = 0.0
+				lf.hairball.brush(now)
+				lf.seat_stolen = False
+				st.mood = min(100, st.mood + 6)
+				st.affinity = min(100, st.affinity + 2)
+				st.last_interaction_ts = now
+				lf.new_home.build_trust(10)
+				pers.record_diary("care_count", 1)
+				cared_names.append(prof.name)
+
+			self.world.tidy_room(self.profile.name)
+			self.world.on_feed_meal()
+			if cared_names:
+				self.audio.play("litter_scoop", position=(-0.6, 1.0), voice_pitch=self.profile.effective_voice_pitch, urgent=True)
+				self.audio.play("brush_fur", position=(0.0, 0.3), voice_pitch=self.profile.effective_voice_pitch)
+
+			parts: List[str] = []
+			if cared_names:
+				parts.append(_("已一次幫 {names} 餵好飯、梳毛防毛球並清乾淨貓砂與房間！").format(names="、".join(cared_names)))
+			if away_names:
+				parts.append(_("{names} 還在外面遊蕩，已先幫牠把飯碗與貓砂準備好了。").format(names="、".join(away_names)))
+			msg = " ".join(parts) or _("所有貓咪都已經照顧得妥妥噹噹囉！")
+			self._speak(msg, force=True)
+			self._log_event(
+				"INTERACT",
+				"care_all_cats",
+				msg,
+				cared_count=len(cared_names),
+				away_count=len(away_names),
+				total_cats=len(self._cat_roster),
+			)
+			self.save_state()
+			return {
+				"outcome": "cared_all",
+				"cared_names": cared_names,
+				"away_names": away_names,
+				"total_cats": len(self._cat_roster),
+				"narration": msg,
+			}
+
 	def save_state(self, fsync: bool = False) -> bool:
-		"""在鎖內快速組裝版本化狀態快照（只增不刪並保留未知欄位），釋放鎖後再寫入硬碟。"""
+		"""在鎖內快速組裝版本化狀態快照（同時保存完整多貓名冊與相容欄位），釋放鎖後再寫入硬碟。"""
 		with self._lock:
 			ver = max(CURRENT_SCHEMA_VERSION, self._loaded_schema_version)
+			serialized_cats = [
+				{
+					"profile": slot["profile"].to_dict(),
+					"state": slot["personality"].state.to_dict(),
+					"brain": slot["brain"].to_dict(),
+					"life": slot["life"].to_dict(),
+				}
+				for slot in self._cat_roster
+			]
 			payload: Dict[str, Any] = dict(self._extra_top_fields)
 			payload.update({
 				"version": ver,
@@ -3358,6 +3760,8 @@ class CatController:
 				"brain": self.brain.to_dict(),
 				"economy": self.economy.state.to_dict(),
 				"life": self.life.to_dict(),
+				"active_cat_index": self._active_cat_index,
+				"cats": serialized_cats,
 			})
 		return self.storage.save(payload, fsync=fsync)
 

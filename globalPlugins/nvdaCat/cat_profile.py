@@ -779,6 +779,9 @@ class UserPreferences:
 	meeting_auto_mute: bool = True
 	output_device: str = ""
 	passive_vocal_cooldown_sec: float = 30.0
+	overlay_size: str = "off"
+	overlay_theme: str = "color"
+	overlay_caption: bool = True
 
 
 @dataclass
@@ -881,7 +884,11 @@ class CatProfile:
 			raw_amb_mode = str(pref_raw.get("ambient_narration_mode", "sound_first"))
 			raw_door = str(pref_raw.get("door_mode", "ajar"))
 			raw_preset = str(pref_raw.get("companion_preset", "daily_cozy"))
+			raw_overlay_size = str(pref_raw.get("overlay_size", "off"))
+			raw_overlay_theme = str(pref_raw.get("overlay_theme", "color"))
 			valid_presets = COMPANION_PRESETS + ("custom",)
+			valid_overlay_sizes = ("off", "small", "medium", "large")
+			valid_overlay_themes = ("color", "high_contrast")
 			try:
 				raw_vocal_cd = float(pref_raw.get("passive_vocal_cooldown_sec", 30.0))
 			except (TypeError, ValueError):
@@ -905,6 +912,9 @@ class CatProfile:
 				meeting_auto_mute=bool(pref_raw.get("meeting_auto_mute", True)),
 				output_device=str(pref_raw.get("output_device", "") or "").strip(),
 				passive_vocal_cooldown_sec=max(0.0, min(300.0, raw_vocal_cd)),
+				overlay_size=raw_overlay_size if raw_overlay_size in valid_overlay_sizes else "off",
+				overlay_theme=raw_overlay_theme if raw_overlay_theme in valid_overlay_themes else "color",
+				overlay_caption=bool(pref_raw.get("overlay_caption", True)),
 			)
 		else:
 			preferences = UserPreferences()

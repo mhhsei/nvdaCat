@@ -31,6 +31,12 @@ from .fetch_game import FETCH_DIRECTIONS, FETCH_TOYS
 from .hide_seek import HideAndSeekSession
 from .interactions import CatController
 from .shop_service import find_shop_category_index
+from .visual_catalog import (
+	OVERLAY_SIZES,
+	OVERLAY_SIZE_LABELS,
+	OVERLAY_THEMES,
+	OVERLAY_THEME_LABELS,
+)
 from .wand_game import WandGameSession
 
 try:
@@ -1138,6 +1144,27 @@ if _WX_AVAILABLE and _NVDA_SETTINGS_AVAILABLE:
 			log_btn = helper.addItem(wx.Button(self, label=_("開紀錄檔")))
 			log_btn.Bind(wx.EVT_BUTTON, self._on_open_event_log)
 
+			overlay_size_choices = [OVERLAY_SIZE_LABELS[k] for k in OVERLAY_SIZES]
+			self._overlay_size_choice = helper.addLabeledControl(
+				_("桌面小貓:"),
+				wx.Choice,
+				choices=overlay_size_choices,
+			)
+			os_idx = OVERLAY_SIZES.index(prefs.overlay_size) if prefs.overlay_size in OVERLAY_SIZES else 0
+			self._overlay_size_choice.SetSelection(os_idx)
+
+			overlay_theme_choices = [OVERLAY_THEME_LABELS[k] for k in OVERLAY_THEMES]
+			self._overlay_theme_choice = helper.addLabeledControl(
+				_("小貓配色:"),
+				wx.Choice,
+				choices=overlay_theme_choices,
+			)
+			ot_idx = OVERLAY_THEMES.index(prefs.overlay_theme) if prefs.overlay_theme in OVERLAY_THEMES else 0
+			self._overlay_theme_choice.SetSelection(ot_idx)
+
+			self._overlay_caption_cb = helper.addItem(wx.CheckBox(self, label=_("大字字幕")))
+			self._overlay_caption_cb.SetValue(prefs.overlay_caption)
+
 		def _on_preset_changed(self, event: wx.Event) -> None:
 			"""挑選常駐場景預設時，立即同步預覽面板上的音量、避讓、門禁與冷卻數值。"""
 			idx = max(0, self._preset_choice.GetSelection())
@@ -1203,6 +1230,8 @@ if _WX_AVAILABLE and _NVDA_SETTINGS_AVAILABLE:
 			selected_preset = self._preset_keys[preset_idx] if preset_idx < len(self._preset_keys) else "daily_cozy"
 			dev_idx = max(0, self._output_device_choice.GetSelection())
 			selected_dev = self._output_devices[dev_idx][0] if dev_idx < len(self._output_devices) else ""
+			os_idx = max(0, self._overlay_size_choice.GetSelection())
+			ot_idx = max(0, self._overlay_theme_choice.GetSelection())
 			ctrl.apply_settings(
 				master_volume=self._volume_slider.GetValue() / 100.0,
 				ducking_ratio=self._duck_slider.GetValue() / 100.0,
@@ -1220,4 +1249,7 @@ if _WX_AVAILABLE and _NVDA_SETTINGS_AVAILABLE:
 				meeting_auto_mute=self._meeting_mute_cb.GetValue(),
 				output_device=selected_dev,
 				passive_vocal_cooldown_sec=float(self._vocal_cooldown_spin.GetValue()),
+				overlay_size=OVERLAY_SIZES[os_idx],
+				overlay_theme=OVERLAY_THEMES[ot_idx],
+				overlay_caption=self._overlay_caption_cb.GetValue(),
 			)

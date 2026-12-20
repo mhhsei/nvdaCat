@@ -23,6 +23,7 @@
 * **絕對不能卡住 NVDA**：所有事件監聽（`event_foreground`、鍵盤掛鉤）只做毫秒級的狀態檢查，立刻呼叫 `nextHandler()`；音效播放、計時器與隨機事件全數在獨立背景執行緒運作。
 * **搗蛋必須「可控」**：像「踩過鍵盤亂打字」這種高干擾功能，必須在程式內建安全開關（且在密碼欄位、終端機或專注模式下自動停用），避免真正害使用者刪掉重要資料或打錯指令。
 * **音量標準化**：所有 `.wav` 音效素材（特別是驚嚇叫聲、推倒杯子的匡噹聲）都必須先做響度標準化，確保戴耳機時有臨場感但絕不會爆音嚇到人。
+* **每個新動作與事件都要補圖（弱視友善鐵律）**：只要新增任何動作、音效 cue 或生活事件，都必須在 `globalPlugins/nvdaCat/visual_catalog.py` 登記對應的高對比透明 PNG 插畫（位於 `globalPlugins/nvdaCat/images/`）與簡短字幕；單元測試 `tests/test_visual_catalog.py` 會自動檢查 100% 覆蓋，漏圖直接 FAIL。
 * **改完必跑測試**：`python -m unittest discover -s tests -p "test_*.py"`，最後一行為 `OK` 才算完成。
 * **打包前先升版號**：先改 `manifest.ini` 的 `version` 再打包成 `nvdaCat-<版本>.nvda-addon`；包內絕不可含 `__pycache__/`、`nvdaCat_save.json`、`nvdaCat_events.log`。詳細流程見 [docs/build-and-test.md](docs/build-and-test.md)。
 * **開發報告**：開發完成後需要寫簡單的報告（小學生都要看的懂），告訴我們你完成了什麼，寫在 `development.md`。
